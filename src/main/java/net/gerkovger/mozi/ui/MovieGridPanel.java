@@ -159,8 +159,6 @@ public class MovieGridPanel extends JPanel {
         setLayout(new BorderLayout());
         setBackground(BACKGROUND);
 
-        // Fixed outer margins.
-
         setBorder(new EmptyBorder(
                 MARGIN_TOP,
                 MARGIN_LEFT,
@@ -196,8 +194,8 @@ public class MovieGridPanel extends JPanel {
         scrollPane.setBorder(null);
         scrollPane.setFocusable(false);
 
-        // Hide both scrollbars.
-        // Programmatic scrolling remains available.
+        // Hide both scrollbars while retaining
+        // programmatic scrolling.
 
         scrollPane.setHorizontalScrollBarPolicy(
                 JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
@@ -249,11 +247,13 @@ public class MovieGridPanel extends JPanel {
         this.keyBindings =
                 Objects.requireNonNull(bindings);
 
-        var inputMap = getInputMap(
-                JComponent.WHEN_IN_FOCUSED_WINDOW
-        );
+        getInputMap(
+                JComponent.WHEN_FOCUSED
+        ).clear();
 
-        inputMap.clear();
+        getInputMap(
+                JComponent.WHEN_IN_FOCUSED_WINDOW
+        ).clear();
 
         bindKey(
                 bindings.up(),
@@ -292,14 +292,24 @@ public class MovieGridPanel extends JPanel {
     }
 
     private void bindKey(
-            KeyStroke key,
+            List<KeyStroke> keys,
             String name,
             Runnable action
     ) {
 
-        getInputMap(
+        var focusedInputMap = getInputMap(
+                JComponent.WHEN_FOCUSED
+        );
+
+        var windowInputMap = getInputMap(
                 JComponent.WHEN_IN_FOCUSED_WINDOW
-        ).put(key, name);
+        );
+
+        for (var key : keys) {
+
+            focusedInputMap.put(key, name);
+            windowInputMap.put(key, name);
+        }
 
         getActionMap().put(
                 name,
@@ -325,9 +335,6 @@ public class MovieGridPanel extends JPanel {
         int width = scrollPane.getViewport()
                 .getExtentSize()
                 .width;
-
-        // Outer margins are already excluded
-        // from the viewport width.
 
         int availableWidth = width - GAP * 2;
 
@@ -415,6 +422,10 @@ public class MovieGridPanel extends JPanel {
             }
         }
     }
+
+    // --------------------------------------------------
+    // Selection
+    // --------------------------------------------------
 
     private void select(int index) {
 
