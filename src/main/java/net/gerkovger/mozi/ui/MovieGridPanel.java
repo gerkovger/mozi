@@ -3,6 +3,7 @@ package net.gerkovger.mozi.ui;
 
 import net.gerkovger.mozi.service.MetaService;
 import net.gerkovger.mozi.service.Metadata;
+import net.gerkovger.mozi.service.MovieCollection;
 import net.gerkovger.mozi.util.Configuration;
 
 import javax.swing.*;
@@ -98,8 +99,7 @@ public class MovieGridPanel extends JPanel {
     private static final Border NORMAL_BORDER =
             BorderFactory.createCompoundBorder(
                     BorderFactory.createLineBorder(
-                            CARD_BACKGROUND,
-                            4
+                            CARD_BACKGROUND, 4
                     ),
                     new EmptyBorder(6, 6, 4, 6)
             );
@@ -107,8 +107,7 @@ public class MovieGridPanel extends JPanel {
     private static final Border SELECTED_BORDER =
             BorderFactory.createCompoundBorder(
                     BorderFactory.createLineBorder(
-                            SELECTION_COLOR,
-                            4
+                            SELECTION_COLOR, 4
                     ),
                     new EmptyBorder(6, 6, 4, 6)
             );
@@ -119,8 +118,12 @@ public class MovieGridPanel extends JPanel {
 
     private final MetaService metaService;
 
+    private final MovieCollection collection;
+
     private final JPanel grid;
+
     private final JScrollPane scrollPane;
+
     private final GridLayout gridLayout;
 
     private final List<MovieCard> cards =
@@ -131,10 +134,13 @@ public class MovieGridPanel extends JPanel {
 
     private SwingWorker<Void, MovieEntry> loader;
 
+    private KeyBindings keyBindings;
+
     private int selectedIndex = -1;
+
     private int columns = 1;
 
-    private KeyBindings keyBindings;
+    private boolean disposed;
 
     // --------------------------------------------------
     // Constructors
@@ -144,6 +150,8 @@ public class MovieGridPanel extends JPanel {
 
         this(
                 metaService,
+                metaService.getCollectionService()
+                        .getDefaultCollection(),
                 KeyBindings.fromConfiguration()
         );
     }
@@ -153,10 +161,40 @@ public class MovieGridPanel extends JPanel {
             KeyBindings keyBindings
     ) {
 
+        this(
+                metaService,
+                metaService.getCollectionService()
+                        .getDefaultCollection(),
+                keyBindings
+        );
+    }
+
+    public MovieGridPanel(
+            MetaService metaService,
+            MovieCollection collection
+    ) {
+
+        this(
+                metaService,
+                collection,
+                KeyBindings.fromConfiguration()
+        );
+    }
+
+    public MovieGridPanel(
+            MetaService metaService,
+            MovieCollection collection,
+            KeyBindings keyBindings
+    ) {
+
         this.metaService =
                 Objects.requireNonNull(metaService);
 
+        this.collection =
+                Objects.requireNonNull(collection);
+
         setLayout(new BorderLayout());
+
         setBackground(BACKGROUND);
 
         setBorder(new EmptyBorder(
@@ -167,7 +205,10 @@ public class MovieGridPanel extends JPanel {
         ));
 
         setFocusable(true);
+
         setFocusTraversalKeysEnabled(false);
+
+        // Movie grid
 
         gridLayout = new GridLayout(
                 0,
@@ -184,18 +225,24 @@ public class MovieGridPanel extends JPanel {
                 new EmptyBorder(GAP, GAP, GAP, GAP)
         );
 
+        // Scrollable container
+
         var container = new GridContainer();
 
         container.setBackground(BACKGROUND);
-        container.add(grid, BorderLayout.NORTH);
+
+        container.add(
+                grid,
+                BorderLayout.NORTH
+        );
+
+        // Scroll pane
 
         scrollPane = new JScrollPane(container);
 
         scrollPane.setBorder(null);
-        scrollPane.setFocusable(false);
 
-        // Hide both scrollbars while retaining
-        // programmatic scrolling.
+        scrollPane.setFocusable(false);
 
         scrollPane.setHorizontalScrollBarPolicy(
                 JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
@@ -217,7 +264,12 @@ public class MovieGridPanel extends JPanel {
         scrollPane.getViewport()
                 .setBackground(BACKGROUND);
 
-        add(scrollPane, BorderLayout.CENTER);
+        add(
+                scrollPane,
+                BorderLayout.CENTER
+        );
+
+        // Responsive column count
 
         scrollPane.getViewport()
                 .addComponentListener(
@@ -239,10 +291,21 @@ public class MovieGridPanel extends JPanel {
     }
 
     // --------------------------------------------------
+    // Collection access
+    // --------------------------------------------------
+
+    public MovieCollection getCollection() {
+
+        return collection;
+    }
+
+    // --------------------------------------------------
     // Keyboard configuration
     // --------------------------------------------------
 
-    public void setKeyBindings(KeyBindings bindings) {
+    public void setKeyBindings(
+            KeyBindings bindings
+    ) {
 
         this.keyBindings =
                 Objects.requireNonNull(bindings);
@@ -308,6 +371,7 @@ public class MovieGridPanel extends JPanel {
         for (var key : keys) {
 
             focusedInputMap.put(key, name);
+
             windowInputMap.put(key, name);
         }
 
@@ -320,7 +384,10 @@ public class MovieGridPanel extends JPanel {
                             ActionEvent e
                     ) {
 
-                        action.run();
+                        if (!disposed && isShowing()) {
+
+                            action.run();
+                        }
                     }
                 }
         );
@@ -332,11 +399,16 @@ public class MovieGridPanel extends JPanel {
 
     private void updateColumns() {
 
+        if (disposed) {
+            return;
+        }
+
         int width = scrollPane.getViewport()
                 .getExtentSize()
                 .width;
 
-        int availableWidth = width - GAP * 2;
+        int availableWidth =
+                width - GAP * 2;
 
         int newColumns = Math.max(
                 1,
@@ -351,6 +423,7 @@ public class MovieGridPanel extends JPanel {
             gridLayout.setColumns(columns);
 
             grid.revalidate();
+
             grid.repaint();
 
             SwingUtilities.invokeLater(
@@ -365,11 +438,7 @@ public class MovieGridPanel extends JPanel {
 
     private void moveLeft() {
 
-        if (selectedIndex < 0) {
-            return;
-        }
-
-        if (selectedIndex % columns > 0) {
+        if (selectedIndex > 0) {
 
             select(selectedIndex - 1);
         }
@@ -377,14 +446,8 @@ public class MovieGridPanel extends JPanel {
 
     private void moveRight() {
 
-        if (selectedIndex < 0) {
-            return;
-        }
-
-        int column = selectedIndex % columns;
-
-        if (column < columns - 1
-                && selectedIndex + 1 < cards.size()) {
+        if (selectedIndex >= 0
+                && selectedIndex < cards.size() - 1) {
 
             select(selectedIndex + 1);
         }
@@ -405,7 +468,8 @@ public class MovieGridPanel extends JPanel {
             return;
         }
 
-        int nextIndex = selectedIndex + columns;
+        int nextIndex =
+                selectedIndex + columns;
 
         if (nextIndex < cards.size()) {
 
@@ -413,8 +477,11 @@ public class MovieGridPanel extends JPanel {
 
         } else {
 
-            int currentRow = selectedIndex / columns;
-            int lastRow = (cards.size() - 1) / columns;
+            int currentRow =
+                    selectedIndex / columns;
+
+            int lastRow =
+                    (cards.size() - 1) / columns;
 
             if (currentRow < lastRow) {
 
@@ -424,12 +491,15 @@ public class MovieGridPanel extends JPanel {
     }
 
     // --------------------------------------------------
-    // Selection
+    // Movie selection
     // --------------------------------------------------
 
     private void select(int index) {
 
-        if (index < 0 || index >= cards.size()) {
+        if (disposed
+                || index < 0
+                || index >= cards.size()) {
+
             return;
         }
 
@@ -450,7 +520,8 @@ public class MovieGridPanel extends JPanel {
 
     private void scrollToSelected() {
 
-        if (selectedIndex < 0
+        if (disposed
+                || selectedIndex < 0
                 || selectedIndex >= cards.size()) {
 
             return;
@@ -465,12 +536,19 @@ public class MovieGridPanel extends JPanel {
                 card.getHeight()
         );
 
-        bounds.grow(0, GAP / 2);
+        bounds.grow(
+                0,
+                GAP / 2
+        );
 
         card.scrollRectToVisible(bounds);
     }
 
     public void restoreKeyboardFocus() {
+
+        if (disposed || !isShowing()) {
+            return;
+        }
 
         requestFocusInWindow();
 
@@ -492,6 +570,10 @@ public class MovieGridPanel extends JPanel {
 
     public void playSelectedMovie() {
 
+        if (disposed || !isShowing()) {
+            return;
+        }
+
         var movie = getSelectedMovie();
 
         if (movie != null) {
@@ -500,8 +582,17 @@ public class MovieGridPanel extends JPanel {
         }
     }
 
+    public void setMovieClickListener(
+            Consumer<Metadata> listener
+    ) {
+
+        movieClickListener = listener != null
+                ? listener
+                : movie -> {};
+    }
+
     // --------------------------------------------------
-    // Collection loading
+    // Movie loading
     // --------------------------------------------------
 
     public void reload() {
@@ -513,24 +604,37 @@ public class MovieGridPanel extends JPanel {
             return;
         }
 
-        var previouslySelected = getSelectedMovie();
-
-        String selectedPath = previouslySelected != null
-                ? previouslySelected.path()
-                : null;
-
-        if (loader != null && !loader.isDone()) {
-
-            loader.cancel(true);
+        if (disposed) {
+            return;
         }
+
+        var previouslySelected =
+                getSelectedMovie();
+
+        String selectedPath =
+                previouslySelected != null
+                        ? previouslySelected.path()
+                        : null;
+
+        cancelLoader();
 
         selectedIndex = -1;
 
         cards.clear();
+
         grid.removeAll();
 
         grid.revalidate();
+
         grid.repaint();
+
+        scrollPane.getViewport()
+                .setViewPosition(new Point(0, 0));
+
+        System.out.printf(
+                "[UI] Loading collection: %s%n",
+                collection.title()
+        );
 
         loader = new SwingWorker<Void, MovieEntry>() {
 
@@ -538,9 +642,13 @@ public class MovieGridPanel extends JPanel {
             protected Void doInBackground()
                     throws Exception {
 
+                // Load only the selected collection.
+
                 var movies = new ArrayList<>(
-                        metaService.getCollection()
+                        metaService.getCollection(collection)
                 );
+
+                // Hungarian alphabetical ordering.
 
                 var collator = Collator.getInstance(
                         Locale.forLanguageTag("hu-HU")
@@ -551,6 +659,12 @@ public class MovieGridPanel extends JPanel {
                                 Metadata::displayTitle,
                                 collator
                         )
+                );
+
+                System.out.printf(
+                        "[UI] Collection %s: %d movies%n",
+                        collection.title(),
+                        movies.size()
                 );
 
                 for (var movie : movies) {
@@ -570,16 +684,31 @@ public class MovieGridPanel extends JPanel {
                     } catch (IOException e) {
 
                         System.err.printf(
-                                "Cannot load poster: %s%n",
-                                movie.displayTitle()
+                                "[UI] Cannot load poster: "
+                                        + "%s: %s%n",
+                                movie.displayTitle(),
+                                e.getMessage()
                         );
+                    }
+
+                    if (isCancelled()) {
+                        break;
                     }
 
                     var icon = image != null
                             ? createPosterIcon(image)
                             : null;
 
-                    publish(new MovieEntry(movie, icon));
+                    if (isCancelled()) {
+                        break;
+                    }
+
+                    publish(
+                            new MovieEntry(
+                                    movie,
+                                    icon
+                            )
+                    );
                 }
 
                 return null;
@@ -590,7 +719,10 @@ public class MovieGridPanel extends JPanel {
                     List<MovieEntry> entries
             ) {
 
-                if (isCancelled() || loader != this) {
+                if (disposed
+                        || isCancelled()
+                        || loader != this) {
+
                     return;
                 }
 
@@ -602,12 +734,14 @@ public class MovieGridPanel extends JPanel {
                     );
 
                     cards.add(card);
+
                     grid.add(card);
                 }
 
                 updateColumns();
 
                 grid.revalidate();
+
                 grid.repaint();
 
                 if (selectedIndex == -1
@@ -620,13 +754,19 @@ public class MovieGridPanel extends JPanel {
             @Override
             protected void done() {
 
-                if (isCancelled() || loader != this) {
+                if (disposed
+                        || isCancelled()
+                        || loader != this) {
+
                     return;
                 }
 
                 try {
 
                     get();
+
+                    // Restore the previous selection
+                    // when reloading the same collection.
 
                     if (selectedPath != null) {
 
@@ -639,6 +779,7 @@ public class MovieGridPanel extends JPanel {
                             )) {
 
                                 select(i);
+
                                 break;
                             }
                         }
@@ -646,18 +787,46 @@ public class MovieGridPanel extends JPanel {
 
                     restoreKeyboardFocus();
 
+                    System.out.printf(
+                            "[UI] Collection loaded: %s%n",
+                            collection.title()
+                    );
+
                 } catch (InterruptedException e) {
 
                     Thread.currentThread().interrupt();
 
                 } catch (ExecutionException e) {
 
-                    JOptionPane.showMessageDialog(
-                            MovieGridPanel.this,
-                            e.getCause().getMessage(),
-                            "Cannot load collection",
-                            JOptionPane.ERROR_MESSAGE
+                    var cause = e.getCause();
+
+                    var message = cause != null
+                            ? cause.toString()
+                            : e.toString();
+
+                    System.err.printf(
+                            "[UI] Cannot load collection: %s%n",
+                            message
                     );
+
+                    if (isShowing()) {
+
+                        JOptionPane.showMessageDialog(
+                                MovieGridPanel.this,
+                                message,
+                                "Cannot load collection",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+
+                        restoreKeyboardFocus();
+                    }
+
+                } finally {
+
+                    if (loader == this) {
+
+                        loader = null;
+                    }
                 }
             }
         };
@@ -666,13 +835,77 @@ public class MovieGridPanel extends JPanel {
     }
 
     // --------------------------------------------------
-    // Poster card
+    // Resource management
+    // --------------------------------------------------
+
+    private void cancelLoader() {
+
+        var previousLoader = loader;
+
+        loader = null;
+
+        if (previousLoader != null
+                && !previousLoader.isDone()) {
+
+            previousLoader.cancel(true);
+        }
+    }
+
+    public void dispose() {
+
+        if (!SwingUtilities.isEventDispatchThread()) {
+
+            SwingUtilities.invokeLater(this::dispose);
+
+            return;
+        }
+
+        if (disposed) {
+            return;
+        }
+
+        disposed = true;
+
+        cancelLoader();
+
+        selectedIndex = -1;
+
+        movieClickListener = movie -> {};
+
+        cards.clear();
+
+        grid.removeAll();
+
+        getInputMap(
+                JComponent.WHEN_FOCUSED
+        ).clear();
+
+        getInputMap(
+                JComponent.WHEN_IN_FOCUSED_WINDOW
+        ).clear();
+
+        getActionMap().clear();
+
+        grid.revalidate();
+
+        grid.repaint();
+
+        System.out.printf(
+                "[UI] Collection disposed: %s%n",
+                collection.title()
+        );
+    }
+
+    // --------------------------------------------------
+    // Movie card
     // --------------------------------------------------
 
     private class MovieCard extends JPanel {
 
         private final Metadata movie;
+
         private final JLabel title;
+
         private final JLabel year;
 
         MovieCard(
@@ -682,7 +915,9 @@ public class MovieGridPanel extends JPanel {
 
             this.movie = movie;
 
-            setLayout(new BorderLayout(0, 6));
+            setLayout(
+                    new BorderLayout(0, 6)
+            );
 
             setPreferredSize(
                     new Dimension(
@@ -692,7 +927,10 @@ public class MovieGridPanel extends JPanel {
             );
 
             setOpaque(true);
+
             setFocusable(false);
+
+            // Poster
 
             var poster = new JLabel();
 
@@ -712,7 +950,10 @@ public class MovieGridPanel extends JPanel {
             );
 
             poster.setOpaque(true);
-            poster.setBackground(POSTER_BACKGROUND);
+
+            poster.setBackground(
+                    POSTER_BACKGROUND
+            );
 
             if (icon != null) {
 
@@ -721,10 +962,16 @@ public class MovieGridPanel extends JPanel {
             } else {
 
                 poster.setText("Nincs borító");
+
                 poster.setForeground(Color.GRAY);
             }
 
-            add(poster, BorderLayout.CENTER);
+            add(
+                    poster,
+                    BorderLayout.CENTER
+            );
+
+            // Movie information
 
             var information = new JPanel(
                     new BorderLayout(0, 2)
@@ -733,11 +980,18 @@ public class MovieGridPanel extends JPanel {
             information.setOpaque(false);
 
             information.setPreferredSize(
-                    new Dimension(POSTER_WIDTH, 44)
+                    new Dimension(
+                            POSTER_WIDTH,
+                            44
+                    )
             );
 
+            // Hungarian title, with original title fallback
+
             title = new JLabel(
-                    createTitleHtml(movie.displayTitle())
+                    createTitleHtml(
+                            movie.displayTitle()
+                    )
             );
 
             title.setHorizontalAlignment(
@@ -760,6 +1014,8 @@ public class MovieGridPanel extends JPanel {
                     BorderLayout.CENTER
             );
 
+            // Release year
+
             year = new JLabel(
                     movie.year() != null
                             ? movie.year().toString()
@@ -779,11 +1035,15 @@ public class MovieGridPanel extends JPanel {
                     BorderLayout.SOUTH
             );
 
-            add(information, BorderLayout.SOUTH);
-
-            getAccessibleContext().setAccessibleName(
-                    movie.displayTitle()
+            add(
+                    information,
+                    BorderLayout.SOUTH
             );
+
+            getAccessibleContext()
+                    .setAccessibleName(
+                            movie.displayTitle()
+                    );
 
             setSelected(false);
         }
@@ -819,7 +1079,7 @@ public class MovieGridPanel extends JPanel {
     }
 
     // --------------------------------------------------
-    // Scrollable grid container
+    // Scrollable container
     // --------------------------------------------------
 
     private static class GridContainer
@@ -881,8 +1141,11 @@ public class MovieGridPanel extends JPanel {
     ) {
 
         double scale = Math.min(
-                (double) POSTER_WIDTH / original.getWidth(),
-                (double) POSTER_HEIGHT / original.getHeight()
+                (double) POSTER_WIDTH
+                        / original.getWidth(),
+
+                (double) POSTER_HEIGHT
+                        / original.getHeight()
         );
 
         int width = Math.max(
@@ -937,7 +1200,7 @@ public class MovieGridPanel extends JPanel {
     }
 
     // --------------------------------------------------
-    // Utilities
+    // HTML title formatting
     // --------------------------------------------------
 
     private String createTitleHtml(String title) {
@@ -952,7 +1215,8 @@ public class MovieGridPanel extends JPanel {
                 + titleWidth
                 + "px;'>"
                 + escapeHtml(title)
-                + "</div></html>";
+                + "</div>"
+                + "</html>";
     }
 
     private String escapeHtml(String text) {
@@ -965,14 +1229,9 @@ public class MovieGridPanel extends JPanel {
                 .replace("'", "&#39;");
     }
 
-    public void setMovieClickListener(
-            Consumer<Metadata> listener
-    ) {
-
-        movieClickListener = listener != null
-                ? listener
-                : movie -> {};
-    }
+    // --------------------------------------------------
+    // Background loader entry
+    // --------------------------------------------------
 
     private record MovieEntry(
             Metadata movie,

@@ -1,16 +1,26 @@
 
 package net.gerkovger.mozi.service;
 
+import net.gerkovger.mozi.util.Configuration;
+
 import javax.imageio.ImageIO;
+import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -21,39 +31,94 @@ import java.util.regex.Pattern;
 
 public class MetaService {
 
+    // --------------------------------------------------
+    // Configuration
+    // --------------------------------------------------
+
     private static final Set<String> MOVIE_EXTENSIONS =
-            Set.of("avi", "mp4", "mkv", "iso");
+            Set.of("avi", "mp4", "mkv");
 
-    private static final Path COLLECTION_ROOT =
-            Path.of("/home/gerger/nasi/puding");
+    private static final Pattern RELEASE_TAGS =
+            Pattern.compile(
+                    "(?i)[.\\s_-]+"
+                            + "(480p|720p|1080[pi]|2160p|4k|"
+                            + "BluRay|BDRip|BRRip|WEB[-.]?DL|"
+                            + "WEBRip|HDTV|REMUX|x264|x265|"
+                            + "HEVC|AVC)\\b.*"
+            );
 
-    private static final Pattern RELEASE_TAGS = Pattern.compile(
-            "(?i)[.\\s_-]+(480p|720p|1080[pi]|2160p|4k|"
-                    + "BluRay|BDRip|BRRip|WEB[-.]?DL|WEBRip|"
-                    + "HDTV|REMUX|x264|x265|HEVC|AVC)\\b.*"
-    );
+    private static final Pattern YEAR =
+            Pattern.compile(
+                    "\\s*[\\[(]?((?:19|20)\\d{2})[\\])]?\\s*$"
+            );
 
-    private static final Pattern YEAR = Pattern.compile(
-            "\\s*[\\[(]?((?:19|20)\\d{2})[\\])]?\\s*$"
-    );
-
-    private static final Pattern SAMPLE = Pattern.compile(
-            "(?i)(?:^|[.\\s_-])sample(?:$|[.\\s_-])"
-    );
+    private static final Pattern SAMPLE =
+            Pattern.compile(
+                    "(?i)(?:^|[.\\s_-])sample(?:$|[.\\s_-])"
+            );
 
     private static final Duration TMDB_METADATA_LIFETIME =
-            Duration.ofDays(30);
+            Configuration.getDays(
+                    "mozi.cache.lifetime.days",
+                    30
+            );
+
+    private static final Path LOCAL_POSTER_CACHE =
+            Configuration.getPath(
+                    "mozi.local.poster.cache",
+                    "~/.mozi/local-posters"
+            );
+
+    private static final List<String> LOCAL_POSTER_FILENAMES =
+            List.of(
+                    "poster.jpg",
+                    "poster.png",
+                    "poster.jpeg"
+            );
+
+    // --------------------------------------------------
+    // Services
+    // --------------------------------------------------
 
     private final MetadataRepository repository;
+
+    private final CollectionService collectionService;
 
     private final ScreenshotService screenshotService =
             new ScreenshotService();
 
+    private final LocalMetadataService localMetadataService =
+            new LocalMetadataService();
+
     private TmdbService tmdbService;
+
+    // --------------------------------------------------
+    // Constructors
+    // --------------------------------------------------
 
     public MetaService() throws SQLException {
 
-        repository = new MetadataRepository();
+        this(new CollectionService());
+    }
+
+    public MetaService(
+            CollectionService collectionService
+    ) throws SQLException {
+
+        this.collectionService =
+                Objects.requireNonNull(collectionService);
+
+        this.repository = new MetadataRepository();
+    }
+
+    public CollectionService getCollectionService() {
+
+        return collectionService;
+    }
+
+    public LocalMetadataService getLocalMetadataService() {
+
+        return localMetadataService;
     }
 
     private synchronized TmdbService getTmdbService()
@@ -73,14 +138,89 @@ public class MetaService {
     public void refreshCollection()
             throws IOException, SQLException {
 
-        refreshCollection(Duration.ZERO);
+        refreshCollection(
+                collectionService.getDefaultCollection()
+        );
     }
 
-    public synchronized void refreshCollection(
+    public void refreshCollection(
             Duration minimumRunningTime
     ) throws IOException, SQLException {
 
-        Objects.requireNonNull(minimumRunningTime);
+        var collection =
+                collectionService.getDefaultCollection();
+
+        refreshCollection(new MovieCollection(
+                collection.id(),
+                collection.title(),
+                collection.root(),
+                collection.cover(),
+                minimumRunningTime
+        ));
+    }
+
+    public void refreshCollection(
+            String collectionId
+    ) throws IOException, SQLException {
+
+        refreshCollection(
+                collectionService.requireCollection(
+                        collectionId
+                )
+        );
+    }
+
+    public synchronized void refreshAllCollections()
+            throws IOException, SQLException {
+
+        var failedCollections = new ArrayList<String>();
+
+        for (var collection :
+                collectionService.getCollections()) {
+
+            checkInterrupted();
+
+            try {
+
+                refreshCollection(collection);
+
+            } catch (IOException e) {
+
+                checkInterrupted();
+
+                failedCollections.add(collection.id());
+
+                System.err.printf(
+                        "[COLLECTION] Refresh failed: %s: %s%n",
+                        collection.title(),
+                        e.getMessage()
+                );
+            }
+        }
+
+        if (!failedCollections.isEmpty()) {
+
+            throw new IOException(
+                    "Failed to refresh collections: "
+                            + String.join(", ", failedCollections)
+            );
+        }
+    }
+
+    public synchronized void refreshCollection(
+            MovieCollection collection
+    ) throws IOException, SQLException {
+
+        Objects.requireNonNull(collection);
+
+        var collectionRoot = collection.root()
+                .toAbsolutePath()
+                .normalize();
+
+        var minimumRunningTime =
+                Objects.requireNonNull(
+                        collection.minimumRunningTime()
+                );
 
         if (minimumRunningTime.isNegative()) {
 
@@ -89,26 +229,47 @@ public class MetaService {
             );
         }
 
-        if (!Files.isDirectory(COLLECTION_ROOT)) {
+        if (!Files.isDirectory(collectionRoot)
+                || !Files.isReadable(collectionRoot)) {
 
             throw new IOException(
                     "Collection root is unavailable: "
-                            + COLLECTION_ROOT
+                            + collectionRoot
             );
         }
 
+        System.out.printf(
+                "%n[COLLECTION] Refreshing: %s%n",
+                collection.title()
+        );
+
+        System.out.printf(
+                "[COLLECTION] Root: %s%n",
+                collectionRoot
+        );
+
         long scanTime = System.currentTimeMillis();
 
-        var existingMovies = repository.findAllAsMap();
+        var existingMovies =
+                repository.findAllAsMap();
+
+        var existingMemberships =
+                repository.findByCollectionAsMap(
+                        collection.id()
+                );
+
         var movies = new ArrayList<Metadata>();
 
         int added = 0;
         int updated = 0;
         int unchanged = 0;
         int excluded = 0;
+        int discovered = 0;
+        int localTitles = 0;
+        int localPosters = 0;
 
         try (var paths = Files.find(
-                COLLECTION_ROOT,
+                collectionRoot,
                 Integer.MAX_VALUE,
                 this::isMovieFile
         )) {
@@ -121,20 +282,26 @@ public class MetaService {
 
                 var file = iterator.next();
 
+                discovered++;
+
                 var path = file.toAbsolutePath()
                         .normalize()
                         .toString();
 
-                var attrs = Files.readAttributes(
+                var attributes = Files.readAttributes(
                         file,
                         BasicFileAttributes.class
                 );
 
                 var existing = existingMovies.get(path);
 
-                boolean reusable = existing != null
-                        && !hasChanged(existing, attrs)
-                        && existing.runningTime() >= 0;
+                boolean reusable =
+                        existing != null
+                                && !hasChanged(
+                                        existing,
+                                        attributes
+                                )
+                                && existing.runningTime() >= 0;
 
                 Metadata metadata;
 
@@ -149,7 +316,7 @@ public class MetaService {
 
                     metadata = getMetadata(
                             file,
-                            attrs,
+                            attributes,
                             scanTime,
                             existing
                     );
@@ -162,17 +329,60 @@ public class MetaService {
                         minimumRunningTime
                 )) {
 
+                    // Preserve existing membership if ffprobe
+                    // temporarily failed.
+
+                    if (metadata.runningTime() < 0
+                            && existingMemberships.containsKey(path)) {
+
+                        throw new IOException(
+                                "Cannot determine running time: "
+                                        + path
+                        );
+                    }
+
                     excluded++;
                     continue;
                 }
 
+                // Always refresh local metadata, even if
+                // the movie file itself has not changed.
+
+                metadata = applyLocalMetadata(metadata);
+
+                if (metadata.hasLocalHungarianTitle()) {
+                    localTitles++;
+                }
+
+                if (getLocalPosterPath(metadata).isPresent()) {
+                    localPosters++;
+                }
+
                 movies.add(metadata);
 
-                if (existing == null) {
+                boolean localChanged =
+                        existing != null
+                                && (
+                                !Objects.equals(
+                                        existing.localHungarianTitle(),
+                                        metadata.localHungarianTitle()
+                                )
+                                || !Objects.equals(
+                                        existing.localPosterPath(),
+                                        metadata.localPosterPath()
+                                )
+                        );
+
+                if (!existingMemberships.containsKey(path)) {
+
                     added++;
-                } else if (reusable) {
+
+                } else if (reusable && !localChanged) {
+
                     unchanged++;
+
                 } else {
+
                     updated++;
                 }
             }
@@ -184,27 +394,73 @@ public class MetaService {
 
         checkInterrupted();
 
-        repository.refreshCollection(movies, scanTime);
+        if (!Files.isDirectory(collectionRoot)
+                || !Files.isReadable(collectionRoot)) {
 
-        System.out.printf(
-                """
+            throw new IOException(
+                    "Collection became unavailable during scan: "
+                            + collectionRoot
+            );
+        }
+
+        boolean allowEmpty = Configuration.getBoolean(
+                "mozi.collection."
+                        + collection.id()
+                        + ".allowEmpty",
+                false
+        );
+
+        if (discovered == 0
+                && !existingMemberships.isEmpty()
+                && !allowEmpty) {
+
+            throw new IOException(
+                    "Refusing to replace existing collection "
+                            + collection.id()
+                            + " with an empty scan. "
+                            + "Check the collection mount."
+            );
+        }
+
+        repository.refreshCollection(
+                collection,
+                movies,
+                scanTime
+        );
+
+        System.out.printf("""
                 
+                ========================================
                 COLLECTION REFRESH SUMMARY
-                Added:      %d
-                Updated:    %d
-                Unchanged:  %d
-                Excluded:   %d
-                Total:      %d
-                Min length: %s
+                ========================================
+                Collection: %s
+                Root: %s
+                Added: %d
+                Updated: %d
+                Unchanged: %d
+                Excluded: %d
+                Total: %d
+                Local Hungarian titles: %d
+                Local posters: %d
+                Min. length: %d minutes
+                ========================================
                 %n""",
+                collection.title(),
+                collectionRoot,
                 added,
                 updated,
                 unchanged,
                 excluded,
                 movies.size(),
-                minimumRunningTime
+                localTitles,
+                localPosters,
+                minimumRunningTime.toMinutes()
         );
     }
+
+    // --------------------------------------------------
+    // Filesystem scanning
+    // --------------------------------------------------
 
     private void checkInterrupted() throws IOException {
 
@@ -229,16 +485,17 @@ public class MetaService {
             return false;
         }
 
-        return Duration.ofSeconds(metadata.runningTime())
-                .compareTo(minimumRunningTime) >= 0;
+        return Duration.ofSeconds(
+                metadata.runningTime()
+        ).compareTo(minimumRunningTime) >= 0;
     }
 
     private boolean isMovieFile(
             Path file,
-            BasicFileAttributes attrs
+            BasicFileAttributes attributes
     ) {
 
-        if (!attrs.isRegularFile()) {
+        if (!attributes.isRegularFile()) {
             return false;
         }
 
@@ -260,12 +517,12 @@ public class MetaService {
 
     private boolean hasChanged(
             Metadata existing,
-            BasicFileAttributes attrs
+            BasicFileAttributes attributes
     ) {
 
-        return existing.fileSize() != attrs.size()
+        return existing.fileSize() != attributes.size()
                 || existing.lastModified()
-                != attrs.lastModifiedTime().toMillis();
+                != attributes.lastModifiedTime().toMillis();
     }
 
     private Metadata markAsSeen(
@@ -288,13 +545,15 @@ public class MetaService {
                 movie.tmdbId(),
                 movie.posterPath(),
                 movie.tmdbLastUpdated(),
-                movie.hungarianTitle()
+                movie.hungarianTitle(),
+                movie.localHungarianTitle(),
+                movie.localPosterPath()
         );
     }
 
     private Metadata getMetadata(
             Path file,
-            BasicFileAttributes attrs,
+            BasicFileAttributes attributes,
             long scanTime,
             Metadata existing
     ) {
@@ -330,32 +589,56 @@ public class MetaService {
 
         if (runningTime < 0
                 && existing != null
-                && !hasChanged(existing, attrs)) {
+                && !hasChanged(existing, attributes)) {
 
             runningTime = existing.runningTime();
         }
 
         return new Metadata(
-                file.toAbsolutePath().normalize().toString(),
+                file.toAbsolutePath()
+                        .normalize()
+                        .toString(),
+
                 name,
                 year,
                 runningTime,
-                attrs.size(),
-                attrs.lastModifiedTime().toMillis(),
+                attributes.size(),
+                attributes.lastModifiedTime().toMillis(),
                 scanTime,
-                existing != null ? existing.imdbId() : null,
-                existing != null ? existing.posterUrl() : null,
-                existing != null ? existing.description() : null,
+
+                existing != null
+                        ? existing.imdbId() : null,
+
+                existing != null
+                        ? existing.posterUrl() : null,
+
+                existing != null
+                        ? existing.description() : null,
+
                 existing != null && existing.watched(),
-                existing != null ? existing.tmdbId() : null,
-                existing != null ? existing.posterPath() : null,
-                existing != null ? existing.tmdbLastUpdated() : 0,
-                existing != null ? existing.hungarianTitle() : null
+
+                existing != null
+                        ? existing.tmdbId() : null,
+
+                existing != null
+                        ? existing.posterPath() : null,
+
+                existing != null
+                        ? existing.tmdbLastUpdated() : 0,
+
+                existing != null
+                        ? existing.hungarianTitle() : null,
+
+                existing != null
+                        ? existing.localHungarianTitle() : null,
+
+                existing != null
+                        ? existing.localPosterPath() : null
         );
     }
 
     // --------------------------------------------------
-    // FFprobe
+    // Running time detection
     // --------------------------------------------------
 
     private long getRunningTime(Path file) {
@@ -368,7 +651,8 @@ public class MetaService {
                     "ffprobe",
                     "-v", "error",
                     "-show_entries", "format=duration",
-                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
                     file.toAbsolutePath().toString()
             )
                     .redirectError(
@@ -378,8 +662,9 @@ public class MetaService {
 
             if (!process.waitFor(15, TimeUnit.SECONDS)) {
 
-                System.err.println(
-                        "ffprobe timeout: " + file
+                System.err.printf(
+                        "[FFPROBE] Timeout: %s%n",
+                        file
                 );
 
                 return -1;
@@ -408,8 +693,9 @@ public class MetaService {
 
         } catch (IOException | NumberFormatException e) {
 
-            System.err.println(
-                    "Cannot determine running time: " + file
+            System.err.printf(
+                    "[FFPROBE] Cannot determine running time: %s%n",
+                    file
             );
 
             return -1;
@@ -429,7 +715,522 @@ public class MetaService {
     }
 
     // --------------------------------------------------
-    // TMDB metadata refresh
+    // Local metadata refresh
+    // --------------------------------------------------
+
+    public synchronized void refreshLocalMetadata()
+            throws SQLException, IOException {
+
+        refreshLocalMetadata(
+                repository.findAllCollectionMovies()
+        );
+    }
+
+    public synchronized void refreshLocalMetadata(
+            MovieCollection collection
+    ) throws SQLException, IOException {
+
+        refreshLocalMetadata(
+                repository.findByCollection(collection.id())
+        );
+    }
+
+    public synchronized void refreshLocalMetadata(
+            String collectionId
+    ) throws SQLException, IOException {
+
+        refreshLocalMetadata(
+                collectionService.requireCollection(
+                        collectionId
+                )
+        );
+    }
+
+    private void refreshLocalMetadata(
+            List<Metadata> movies
+    ) throws SQLException, IOException {
+
+        if (!localMetadataService.isEnabled()) {
+
+            System.out.println(
+                    "[LOCAL] Local metadata is disabled"
+            );
+
+            return;
+        }
+
+        int updated = 0;
+        int titles = 0;
+        int posters = 0;
+        int unavailable = 0;
+
+        for (var movie : movies) {
+
+            checkInterrupted();
+
+            // Do not clear existing metadata if the NAS
+            // or the movie file is unavailable.
+
+            if (!Files.isRegularFile(Path.of(movie.path()))) {
+
+                unavailable++;
+                continue;
+            }
+
+            var refreshed = applyLocalMetadata(movie);
+
+            boolean changed =
+                    !Objects.equals(
+                            movie.localHungarianTitle(),
+                            refreshed.localHungarianTitle()
+                    )
+                    || !Objects.equals(
+                            movie.localPosterPath(),
+                            refreshed.localPosterPath()
+                    );
+
+            if (changed) {
+
+                repository.updateLocalMetadata(
+                        movie.path(),
+                        refreshed.localHungarianTitle(),
+                        refreshed.localPosterPath()
+                );
+
+                updated++;
+            }
+
+            if (refreshed.hasLocalHungarianTitle()) {
+                titles++;
+            }
+
+            if (getLocalPosterPath(refreshed).isPresent()) {
+                posters++;
+            }
+        }
+
+        System.out.printf("""
+                
+                ========================================
+                LOCAL METADATA REFRESH SUMMARY
+                ========================================
+                Total movies: %d
+                Updated: %d
+                Local Hungarian titles: %d
+                Local posters: %d
+                Unavailable movies: %d
+                ========================================
+                %n""",
+                movies.size(),
+                updated,
+                titles,
+                posters,
+                unavailable
+        );
+    }
+
+    private Metadata applyLocalMetadata(
+            Metadata movie
+    ) {
+
+        if (!localMetadataService.isEnabled()) {
+
+            // Keep stored values when disabled.
+            // They are ignored by the display methods.
+
+            return movie;
+        }
+
+        var movieFile = Path.of(movie.path());
+
+        var directory = movieFile.toAbsolutePath()
+                .normalize()
+                .getParent();
+
+        if (directory == null
+                || !Files.isRegularFile(movieFile)
+                || !Files.isReadable(directory)) {
+
+            return movie;
+        }
+
+        String localTitle = movie.localHungarianTitle();
+        String localPoster = movie.localPosterPath();
+
+        // Read title and poster independently, so a broken
+        // movie.info does not prevent poster discovery.
+
+        try {
+
+            localTitle = localMetadataService
+                    .getHungarianTitle(movie)
+                    .orElse(null);
+
+        } catch (IOException e) {
+
+            // Preserve the previous title on a read error.
+
+            System.err.printf(
+                    "[LOCAL] Cannot read movie.info: %s: %s%n",
+                    movie.title(),
+                    e.getMessage()
+            );
+        }
+
+        try {
+
+            localPoster = cacheLocalPoster(movie)
+                    .map(Path::toString)
+                    .orElse(null);
+
+        } catch (IOException e) {
+
+            // Preserve the previous cached poster
+            // on a filesystem or decoding error.
+
+            System.err.printf(
+                    "[LOCAL] Cannot cache poster: %s: %s%n",
+                    movie.title(),
+                    e.getMessage()
+            );
+        }
+
+        if (!Objects.equals(
+                movie.localHungarianTitle(),
+                localTitle
+        )) {
+
+            System.out.printf(
+                    "[LOCAL] Hungarian title: %s -> %s%n",
+                    movie.title(),
+                    localTitle
+            );
+        }
+
+        return movie.withLocalMetadata(
+                localTitle,
+                localPoster
+        );
+    }
+
+    // --------------------------------------------------
+    // Local poster caching
+    // --------------------------------------------------
+
+    private Optional<Path> cacheLocalPoster(
+            Metadata movie
+    ) throws IOException {
+
+        if (!localMetadataService.isEnabled()) {
+            return Optional.empty();
+        }
+
+        var directory = Path.of(movie.path())
+                .toAbsolutePath()
+                .normalize()
+                .getParent();
+
+        if (directory == null) {
+            return Optional.empty();
+        }
+
+        IOException lastError = null;
+
+        // Try each supported filename independently.
+        // An invalid JPG must not hide a valid PNG.
+
+        for (var filename : LOCAL_POSTER_FILENAMES) {
+
+            var source = directory.resolve(filename);
+
+            if (Files.notExists(
+                    source,
+                    LinkOption.NOFOLLOW_LINKS
+            )) {
+
+                continue;
+            }
+
+            if (!Files.isRegularFile(source)
+                    || !Files.isReadable(source)) {
+
+                lastError = new IOException(
+                        "Cannot read local poster: " + source
+                );
+
+                continue;
+            }
+
+            try {
+
+                return Optional.of(
+                        cacheLocalPosterFile(source)
+                );
+
+            } catch (IOException e) {
+
+                lastError = e;
+
+                System.err.printf(
+                        "[LOCAL] Invalid poster: %s: %s%n",
+                        source,
+                        e.getMessage()
+                );
+            }
+        }
+
+        if (lastError != null) {
+            throw lastError;
+        }
+
+        // All supported poster files are absent.
+
+        return Optional.empty();
+    }
+
+    private Path cacheLocalPosterFile(
+            Path source
+    ) throws IOException {
+
+        var attributes = Files.readAttributes(
+                source,
+                BasicFileAttributes.class
+        );
+
+        var cacheKey = createLocalPosterCacheKey(
+                source,
+                attributes
+        );
+
+        Files.createDirectories(LOCAL_POSTER_CACHE);
+
+        var target = LOCAL_POSTER_CACHE
+                .resolve(cacheKey + ".jpg")
+                .toAbsolutePath()
+                .normalize();
+
+        if (Files.isRegularFile(target)
+                && Files.size(target) > 0) {
+
+            return target;
+        }
+
+        var original = ImageIO.read(source.toFile());
+
+        if (original == null) {
+
+            throw new IOException(
+                    "Unsupported or invalid image: " + source
+            );
+        }
+
+        var image = prepareLocalPoster(original);
+
+        var temporary = Files.createTempFile(
+                LOCAL_POSTER_CACHE,
+                "poster-",
+                ".tmp"
+        );
+
+        try {
+
+            if (!ImageIO.write(
+                    image,
+                    "jpg",
+                    temporary.toFile()
+            )) {
+
+                throw new IOException(
+                        "No JPEG image writer available"
+                );
+            }
+
+            // Do not cache an image under an outdated key
+            // if the source changed while it was being read.
+
+            var currentAttributes = Files.readAttributes(
+                    source,
+                    BasicFileAttributes.class
+            );
+
+            if (attributes.size() != currentAttributes.size()
+                    || !attributes.lastModifiedTime().equals(
+                            currentAttributes.lastModifiedTime()
+                    )) {
+
+                throw new IOException(
+                        "Poster changed during caching: " + source
+                );
+            }
+
+            moveAtomically(temporary, target);
+
+            System.out.printf(
+                    "[LOCAL] Cached poster: %s%n",
+                    source
+            );
+
+            return target;
+
+        } finally {
+
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    private BufferedImage prepareLocalPoster(
+            BufferedImage original
+    ) {
+
+        int maxWidth = Configuration.getInt(
+                "mozi.local.poster.maxWidth",
+                1000,
+                32,
+                10000
+        );
+
+        int maxHeight = Configuration.getInt(
+                "mozi.local.poster.maxHeight",
+                1500,
+                32,
+                10000
+        );
+
+        double scale = Math.min(
+                1.0,
+                Math.min(
+                        (double) maxWidth / original.getWidth(),
+                        (double) maxHeight / original.getHeight()
+                )
+        );
+
+        int width = Math.max(
+                1,
+                (int) Math.round(original.getWidth() * scale)
+        );
+
+        int height = Math.max(
+                1,
+                (int) Math.round(original.getHeight() * scale)
+        );
+
+        var image = new BufferedImage(
+                width,
+                height,
+                BufferedImage.TYPE_INT_RGB
+        );
+
+        var graphics = image.createGraphics();
+
+        try {
+
+            graphics.setColor(Color.BLACK);
+
+            graphics.fillRect(
+                    0,
+                    0,
+                    width,
+                    height
+            );
+
+            graphics.setRenderingHint(
+                    java.awt.RenderingHints.KEY_INTERPOLATION,
+                    java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC
+            );
+
+            graphics.setRenderingHint(
+                    java.awt.RenderingHints.KEY_RENDERING,
+                    java.awt.RenderingHints.VALUE_RENDER_QUALITY
+            );
+
+            graphics.drawImage(
+                    original,
+                    0,
+                    0,
+                    width,
+                    height,
+                    null
+            );
+
+        } finally {
+
+            graphics.dispose();
+        }
+
+        return image;
+    }
+
+    private String createLocalPosterCacheKey(
+            Path source,
+            BasicFileAttributes attributes
+    ) {
+
+        var identity =
+                source.toAbsolutePath().normalize()
+                        + "\n"
+                        + attributes.size()
+                        + "\n"
+                        + attributes.lastModifiedTime()
+                        + "\n"
+                        + Configuration.getInt(
+                                "mozi.local.poster.maxWidth",
+                                1000, 32, 10000
+                        )
+                        + "\n"
+                        + Configuration.getInt(
+                                "mozi.local.poster.maxHeight",
+                                1500, 32, 10000
+                        );
+
+        try {
+
+            var digest = MessageDigest.getInstance(
+                    "SHA-256"
+            );
+
+            return HexFormat.of().formatHex(
+                    digest.digest(
+                            identity.getBytes(
+                                    StandardCharsets.UTF_8
+                            )
+                    )
+            );
+
+        } catch (NoSuchAlgorithmException e) {
+
+            throw new IllegalStateException(
+                    "SHA-256 is unavailable",
+                    e
+            );
+        }
+    }
+
+    private void moveAtomically(
+            Path source,
+            Path target
+    ) throws IOException {
+
+        try {
+
+            Files.move(
+                    source,
+                    target,
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+            );
+
+        } catch (AtomicMoveNotSupportedException e) {
+
+            Files.move(
+                    source,
+                    target,
+                    StandardCopyOption.REPLACE_EXISTING
+            );
+        }
+    }
+
+    // --------------------------------------------------
+    // External metadata refresh
     // --------------------------------------------------
 
     public void refreshExternalMetadata()
@@ -444,11 +1245,46 @@ public class MetaService {
     ) throws IOException, SQLException,
             InterruptedException {
 
-        var movies = repository.findAll();
+        // Refresh local metadata first, allowing movie.info
+        // and poster files to be added independently.
+
+        refreshLocalMetadata();
+
+        refreshExternalMetadata(
+                repository.findAllCollectionMovies(),
+                force
+        );
+    }
+
+    public void refreshExternalMetadata(
+            MovieCollection collection
+    ) throws IOException, SQLException,
+            InterruptedException {
+
+        refreshExternalMetadata(collection, false);
+    }
+
+    public synchronized void refreshExternalMetadata(
+            MovieCollection collection,
+            boolean force
+    ) throws IOException, SQLException,
+            InterruptedException {
+
+        refreshLocalMetadata(collection);
+
+        refreshExternalMetadata(
+                repository.findByCollection(collection.id()),
+                force
+        );
+    }
+
+    private void refreshExternalMetadata(
+            List<Metadata> movies,
+            boolean force
+    ) throws IOException, SQLException,
+            InterruptedException {
 
         var notFoundMovies = new ArrayList<Metadata>();
-        var withoutPosterMovies = new ArrayList<Metadata>();
-        var withoutHungarianTitle = new ArrayList<Metadata>();
         var failedMovies = new ArrayList<Metadata>();
 
         int updated = 0;
@@ -467,7 +1303,8 @@ public class MetaService {
                     e.getMessage()
             );
 
-            generateMissingPosters();
+            generateMissingPosters(movies);
+            printEffectiveMetadataSummary(movies);
 
             return;
         }
@@ -486,17 +1323,13 @@ public class MetaService {
                 if (!force && !needsTmdbRefresh(movie)) {
 
                     skipped++;
-
-                    if (movie.hungarianTitle() == null
-                            || movie.hungarianTitle().isBlank()) {
-
-                        withoutHungarianTitle.add(movie);
-                    }
-
                     continue;
                 }
 
-                var result = resolveTmdbMovie(tmdb, movie);
+                var result = resolveTmdbMovie(
+                        tmdb,
+                        movie
+                );
 
                 if (result.isEmpty()) {
 
@@ -536,72 +1369,46 @@ public class MetaService {
             }
         }
 
-        // Re-read the database after metadata updates.
-        // This avoids inspecting stale Metadata records.
+        var refreshedMovies = new ArrayList<Metadata>();
 
-        withoutHungarianTitle.clear();
+        for (var movie : movies) {
 
-        for (var movie : repository.findAll()) {
-
-            if (getTmdbPosterPath(movie).isEmpty()) {
-
-                withoutPosterMovies.add(movie);
-            }
-
-            if (movie.hungarianTitle() == null
-                    || movie.hungarianTitle().isBlank()) {
-
-                withoutHungarianTitle.add(movie);
-            }
+            repository.findByPath(movie.path())
+                    .ifPresent(refreshedMovies::add);
         }
 
-        System.out.printf(
-                """
+        System.out.printf("""
                 
                 ========================================
                 TMDB REFRESH SUMMARY
                 ========================================
-                Total movies:            %d
-                Updated:                 %d
-                Skipped:                 %d
-                Not found:               %d
-                Without TMDB poster:     %d
-                Without Hungarian title: %d
-                Failed requests:         %d
+                Total movies: %d
+                Updated: %d
+                Skipped: %d
+                Not found: %d
+                Failed requests: %d
+                ========================================
                 %n""",
                 movies.size(),
                 updated,
                 skipped,
                 notFoundMovies.size(),
-                withoutPosterMovies.size(),
-                withoutHungarianTitle.size(),
                 failedMovies.size()
         );
 
         printMovieList(
-                "MOVIES NOT FOUND",
+                "MOVIES NOT FOUND IN TMDB",
                 notFoundMovies
         );
 
         printMovieList(
-                "MOVIES WITHOUT TMDB POSTERS",
-                withoutPosterMovies
-        );
-
-        printMovieList(
-                "MOVIES WITHOUT HUNGARIAN TITLES",
-                withoutHungarianTitle
-        );
-
-        printMovieList(
-                "FAILED REQUESTS",
+                "FAILED TMDB REQUESTS",
                 failedMovies
         );
 
-        // Final fallback, including movies for which
-        // TMDB requests or poster downloads failed.
+        generateMissingPosters(refreshedMovies);
 
-        generateMissingPosters();
+        printEffectiveMetadataSummary(refreshedMovies);
     }
 
     private Optional<TmdbService.TmdbMovie> resolveTmdbMovie(
@@ -620,13 +1427,17 @@ public class MetaService {
         var existing = tmdb.getMovie(movie.tmdbId());
 
         if (TmdbService.hasPoster(existing)) {
+
             return Optional.of(existing);
         }
 
-        System.out.printf(
-                "[TMDB] Existing movie has no poster: %s%n",
-                movie.title()
-        );
+        // A manually supplied poster already fills
+        // the missing poster requirement.
+
+        if (getLocalPosterPath(movie).isPresent()) {
+
+            return Optional.of(existing);
+        }
 
         var result = tmdb.findMovie(
                 movie.title(),
@@ -659,6 +1470,9 @@ public class MetaService {
             Metadata movie
     ) throws IOException {
 
+        // Continue attempting to obtain a TMDB identifier
+        // and description even when local metadata exists.
+
         if (movie.tmdbId() == null) {
             return true;
         }
@@ -670,16 +1484,31 @@ public class MetaService {
             return true;
         }
 
-        if (movie.posterUrl() == null
-                || movie.posterUrl().isBlank()) {
+        // Missing effective Hungarian title.
 
+        if (!movie.hasHungarianTitle()) {
             return true;
         }
 
-        var poster = getTmdbPosterPath(movie);
+        var tmdbPoster = getTmdbPosterPath(movie);
 
-        return poster.isEmpty()
-                || !TmdbService.isCacheValid(poster.get());
+        boolean validTmdbPoster =
+                tmdbPoster.isPresent()
+                        && TmdbService.isCacheValid(
+                                tmdbPoster.get()
+                        );
+
+        if (validTmdbPoster
+                && movie.posterUrl() != null
+                && !movie.posterUrl().isBlank()) {
+
+            return false;
+        }
+
+        // A local poster is sufficient until the next
+        // scheduled TMDB metadata refresh.
+
+        return getLocalPosterPath(movie).isEmpty();
     }
 
     private void saveTmdbMetadata(
@@ -695,7 +1524,7 @@ public class MetaService {
                 movie.tmdbId()
         );
 
-        IOException downloadError = null;
+        boolean downloadFailed = false;
 
         if (TmdbService.hasPoster(movie)) {
 
@@ -703,12 +1532,16 @@ public class MetaService {
 
                 posterPath = getTmdbService()
                         .cachePoster(movie)
-                        .map(path -> path.toAbsolutePath().toString())
+                        .map(path ->
+                                path.toAbsolutePath().toString()
+                        )
                         .orElse(null);
+
+                downloadFailed = posterPath == null;
 
             } catch (IOException e) {
 
-                downloadError = e;
+                downloadFailed = true;
 
                 System.err.printf(
                         "[TMDB] Poster download failed: %s: %s%n",
@@ -718,13 +1551,12 @@ public class MetaService {
             }
         }
 
-        // Preserve an existing TMDB poster if possible.
-        // Never store a generated screenshot as a TMDB poster.
-
         if (posterPath == null && sameMovie) {
 
             posterPath = getTmdbPosterPath(existing)
-                    .map(path -> path.toAbsolutePath().toString())
+                    .map(path ->
+                            path.toAbsolutePath().toString()
+                    )
                     .orElse(null);
         }
 
@@ -746,10 +1578,7 @@ public class MetaService {
             posterUrl = existing.posterUrl();
         }
 
-        // Ensure a failed download is retried on a later refresh.
-
-        if (downloadError != null) {
-
+        if (downloadFailed) {
             posterUrl = null;
         }
 
@@ -762,7 +1591,8 @@ public class MetaService {
                 hungarianTitle
         );
 
-        // Save metadata even when the poster download fails.
+        // Only TMDB fields are updated.
+        // Local metadata remains untouched.
 
         repository.updateTmdbMetadata(
                 existing.path(),
@@ -791,26 +1621,42 @@ public class MetaService {
         var updated = repository.findByPath(path)
                 .orElseThrow();
 
-        if (getPosterPath(updated).isEmpty()) {
-
+        if (getTitleImage(updated) == null) {
             screenshotService.generatePoster(updated);
         }
     }
 
     // --------------------------------------------------
-    // Generated fallback posters
+    // Screenshot generation
     // --------------------------------------------------
 
     public synchronized void generateMissingPosters()
             throws SQLException, InterruptedException {
 
-        var movies = repository.findAll();
+        generateMissingPosters(
+                repository.findAllCollectionMovies()
+        );
+    }
+
+    public synchronized void generateMissingPosters(
+            MovieCollection collection
+    ) throws SQLException, InterruptedException {
+
+        generateMissingPosters(
+                repository.findByCollection(collection.id())
+        );
+    }
+
+    private void generateMissingPosters(
+            List<Metadata> movies
+    ) throws InterruptedException {
 
         var failedMovies = new ArrayList<Metadata>();
 
         int generated = 0;
         int cached = 0;
         int withTmdbPoster = 0;
+        int withLocalPoster = 0;
 
         for (var movie : movies) {
 
@@ -821,14 +1667,27 @@ public class MetaService {
                 );
             }
 
-            if (getTmdbPosterPath(movie).isPresent()) {
+            var primaryPoster = getReadablePrimaryPoster(movie);
 
-                withTmdbPoster++;
+            if (primaryPoster.isPresent()) {
+
+                if (primaryPoster.get().source()
+                        == PosterSource.LOCAL) {
+
+                    withLocalPoster++;
+
+                } else {
+
+                    withTmdbPoster++;
+                }
+
                 continue;
             }
 
-            if (screenshotService.getCachedPoster(movie)
-                    .isPresent()) {
+            var screenshot =
+                    screenshotService.getCachedPoster(movie);
+
+            if (screenshot.isPresent()) {
 
                 cached++;
                 continue;
@@ -870,20 +1729,22 @@ public class MetaService {
             }
         }
 
-        System.out.printf(
-                """
+        System.out.printf("""
                 
                 ========================================
                 POSTER GENERATION SUMMARY
                 ========================================
-                Total movies:       %d
-                With TMDB poster:   %d
+                Total movies: %d
+                With TMDB poster: %d
+                With local poster: %d
                 Cached screenshots: %d
-                New screenshots:    %d
-                Without poster:     %d
+                New screenshots: %d
+                Without poster: %d
+                ========================================
                 %n""",
                 movies.size(),
                 withTmdbPoster,
+                withLocalPoster,
                 cached,
                 generated,
                 failedMovies.size()
@@ -893,28 +1754,59 @@ public class MetaService {
                 "MOVIES STILL WITHOUT POSTERS",
                 failedMovies
         );
-
-        System.out.println(
-                "\n========================================"
-        );
     }
 
     // --------------------------------------------------
-    // Poster retrieval
+    // Poster source selection
     // --------------------------------------------------
+
+    public enum PosterSource {
+
+        TMDB,
+        LOCAL,
+        SCREENSHOT,
+        NONE
+    }
+
+    private record PosterCandidate(
+            Path path,
+            PosterSource source
+    ) {}
+
+    private record LoadedPoster(
+            BufferedImage image,
+            PosterSource source
+    ) {}
+
+    private Optional<Path> getExistingPosterPath(
+            String value
+    ) {
+
+        if (value == null || value.isBlank()) {
+            return Optional.empty();
+        }
+
+        var path = Path.of(value);
+
+        if (Files.isRegularFile(path)
+                && Files.isReadable(path)) {
+
+            return Optional.of(path);
+        }
+
+        return Optional.empty();
+    }
 
     private Optional<Path> getTmdbPosterPath(
             Metadata movie
     ) {
 
-        if (movie.posterPath() != null) {
+        var storedPoster = getExistingPosterPath(
+                movie.posterPath()
+        );
 
-            var path = Path.of(movie.posterPath());
-
-            if (Files.isRegularFile(path)) {
-
-                return Optional.of(path);
-            }
+        if (storedPoster.isPresent()) {
+            return storedPoster;
         }
 
         if (movie.tmdbId() != null) {
@@ -927,62 +1819,161 @@ public class MetaService {
         return Optional.empty();
     }
 
+    public Optional<Path> getLocalPosterPath(
+            Metadata movie
+    ) {
+
+        if (!localMetadataService.isEnabled()) {
+            return Optional.empty();
+        }
+
+        return getExistingPosterPath(
+                movie.localPosterPath()
+        );
+    }
+
+    private List<PosterCandidate> getPrimaryPosterCandidates(
+            Metadata movie
+    ) {
+
+        var candidates = new ArrayList<PosterCandidate>();
+
+        var tmdbPoster = getTmdbPosterPath(movie);
+        var localPoster = getLocalPosterPath(movie);
+
+        if (localMetadataService.isPreferred()) {
+
+            localPoster.ifPresent(path ->
+                    candidates.add(new PosterCandidate(
+                            path,
+                            PosterSource.LOCAL
+                    ))
+            );
+
+            tmdbPoster.ifPresent(path ->
+                    candidates.add(new PosterCandidate(
+                            path,
+                            PosterSource.TMDB
+                    ))
+            );
+
+        } else {
+
+            tmdbPoster.ifPresent(path ->
+                    candidates.add(new PosterCandidate(
+                            path,
+                            PosterSource.TMDB
+                    ))
+            );
+
+            localPoster.ifPresent(path ->
+                    candidates.add(new PosterCandidate(
+                            path,
+                            PosterSource.LOCAL
+                    ))
+            );
+        }
+
+        return candidates;
+    }
+
+    private List<PosterCandidate> getPosterCandidates(
+            Metadata movie
+    ) {
+
+        var candidates = getPrimaryPosterCandidates(movie);
+
+        screenshotService.getCachedPoster(movie)
+                .ifPresent(path ->
+                        candidates.add(new PosterCandidate(
+                                path,
+                                PosterSource.SCREENSHOT
+                        ))
+                );
+
+        return candidates;
+    }
+
+    private Optional<LoadedPoster> loadFirstReadablePoster(
+            List<PosterCandidate> candidates
+    ) {
+
+        for (var candidate : candidates) {
+
+            try {
+
+                var image = ImageIO.read(
+                        candidate.path().toFile()
+                );
+
+                if (image != null) {
+
+                    return Optional.of(new LoadedPoster(
+                            image,
+                            candidate.source()
+                    ));
+                }
+
+                System.err.printf(
+                        "[POSTER] Invalid image: %s%n",
+                        candidate.path()
+                );
+
+            } catch (IOException e) {
+
+                System.err.printf(
+                        "[POSTER] Cannot read %s: %s%n",
+                        candidate.path(),
+                        e.getMessage()
+                );
+            }
+        }
+
+        return Optional.empty();
+    }
+
+    private Optional<LoadedPoster> getReadablePrimaryPoster(
+            Metadata movie
+    ) {
+
+        return loadFirstReadablePoster(
+                getPrimaryPosterCandidates(movie)
+        );
+    }
+
     public Optional<Path> getPosterPath(
             Metadata movie
     ) {
 
-        // Prefer real TMDB posters.
+        // Lightweight path lookup.
+        // Actual image decoding is handled by getTitleImage.
 
-        var tmdbPoster = getTmdbPosterPath(movie);
+        return getPosterCandidates(movie)
+                .stream()
+                .map(PosterCandidate::path)
+                .findFirst();
+    }
 
-        if (tmdbPoster.isPresent()) {
+    public PosterSource getPosterSource(
+            Metadata movie
+    ) {
 
-            return tmdbPoster;
-        }
-
-        // Otherwise use a generated screenshot.
-
-        return screenshotService.getCachedPoster(movie);
+        return getPosterCandidates(movie)
+                .stream()
+                .map(PosterCandidate::source)
+                .findFirst()
+                .orElse(PosterSource.NONE);
     }
 
     public BufferedImage getTitleImage(
             Metadata movie
     ) throws IOException {
 
-        var tmdbPoster = getTmdbPosterPath(movie);
-
-        if (tmdbPoster.isPresent()) {
-
-            try {
-
-                var image = ImageIO.read(
-                        tmdbPoster.get().toFile()
-                );
-
-                if (image != null) {
-                    return image;
-                }
-
-            } catch (IOException e) {
-
-                System.err.printf(
-                        "Cannot read TMDB poster: %s%n",
-                        movie.displayTitle()
-                );
-            }
-        }
-
-        var screenshot =
-                screenshotService.getCachedPoster(movie);
-
-        if (screenshot.isPresent()) {
-
-            return ImageIO.read(
-                    screenshot.get().toFile()
-            );
-        }
-
-        return null;
+        return loadFirstReadablePoster(
+                getPosterCandidates(movie)
+        )
+                .map(LoadedPoster::image)
+                .orElse(null);
     }
 
     public BufferedImage getTitleImage(
@@ -1003,16 +1994,411 @@ public class MetaService {
         return getPosterPath(movie).isPresent();
     }
 
+    public boolean hasLocalPoster(Metadata movie) {
+
+        return getLocalPosterPath(movie).isPresent();
+    }
+
     public boolean hasGeneratedPoster(Metadata movie) {
 
-        return getTmdbPosterPath(movie).isEmpty()
-                && screenshotService.getCachedPoster(movie)
-                        .isPresent();
+        return getPosterSource(movie)
+                == PosterSource.SCREENSHOT;
+    }
+
+    public boolean hasTmdbPoster(Metadata movie) {
+
+        return getTmdbPosterPath(movie).isPresent();
     }
 
     // --------------------------------------------------
-    // Reporting
+    // Collection cover images
     // --------------------------------------------------
+
+    public BufferedImage getCollectionImage(
+            MovieCollection collection
+    ) throws IOException, SQLException {
+
+        if (collectionService.hasCover(collection)) {
+
+            try {
+
+                var image = ImageIO.read(
+                        collection.cover().toFile()
+                );
+
+                if (image != null) {
+                    return image;
+                }
+
+            } catch (IOException e) {
+
+                System.err.printf(
+                        "[COLLECTION] Cannot read cover: %s%n",
+                        collection.cover()
+                );
+            }
+        }
+
+        // Use the effective poster of the first movie
+        // with a readable poster.
+
+        for (var movie : getCollection(collection)) {
+
+            if (!hasPoster(movie)) {
+                continue;
+            }
+
+            var image = getTitleImage(movie);
+
+            if (image != null) {
+                return image;
+            }
+        }
+
+        return null;
+    }
+
+    // --------------------------------------------------
+    // Collection access
+    // --------------------------------------------------
+
+    public List<MovieCollection> getCollections() {
+
+        return collectionService.getCollections();
+    }
+
+    public List<Metadata> getCollection()
+            throws SQLException {
+
+        return getCollection(
+                collectionService.getDefaultCollection()
+        );
+    }
+
+    public List<Metadata> getCollection(
+            MovieCollection collection
+    ) throws SQLException {
+
+        return repository.findByCollection(
+                collection.id()
+        );
+    }
+
+    public List<Metadata> getCollection(
+            String collectionId
+    ) throws SQLException {
+
+        return getCollection(
+                collectionService.requireCollection(
+                        collectionId
+                )
+        );
+    }
+
+    public List<Metadata> getAllMovies()
+            throws SQLException {
+
+        return repository.findAllCollectionMovies();
+    }
+
+    public long getCollectionSize()
+            throws SQLException {
+
+        return getCollectionSize(
+                collectionService.getDefaultCollection()
+        );
+    }
+
+    public long getCollectionSize(
+            MovieCollection collection
+    ) throws SQLException {
+
+        return repository.countByCollection(
+                collection.id()
+        );
+    }
+
+    public long getCollectionSize(
+            String collectionId
+    ) throws SQLException {
+
+        return getCollectionSize(
+                collectionService.requireCollection(
+                        collectionId
+                )
+        );
+    }
+
+    // --------------------------------------------------
+    // Movie queries
+    // --------------------------------------------------
+
+    public Optional<Metadata> getMovie(
+            String path
+    ) throws SQLException {
+
+        return repository.findByPath(path);
+    }
+
+    public List<Metadata> search(
+            String title
+    ) throws SQLException {
+
+        return repository.findByTitle(title);
+    }
+
+    public List<Metadata> search(
+            MovieCollection collection,
+            String title
+    ) throws SQLException {
+
+        return repository.findByTitle(
+                collection.id(),
+                title
+        );
+    }
+
+    public List<Metadata> getUnwatched()
+            throws SQLException {
+
+        return repository.findUnwatched();
+    }
+
+    public List<Metadata> getUnwatched(
+            MovieCollection collection
+    ) throws SQLException {
+
+        return repository.findUnwatchedByCollection(
+                collection.id()
+        );
+    }
+
+    public List<Metadata> getMoviesWithoutTmdbMetadata()
+            throws SQLException {
+
+        return getAllMovies()
+                .stream()
+                .filter(movie -> movie.tmdbId() == null)
+                .toList();
+    }
+
+    public List<Metadata> getMoviesWithoutHungarianTitle()
+            throws SQLException {
+
+        return getAllMovies()
+                .stream()
+                .filter(movie -> !movie.hasHungarianTitle())
+                .toList();
+    }
+
+    public List<Metadata> getMoviesWithoutHungarianTitle(
+            MovieCollection collection
+    ) throws SQLException {
+
+        return getCollection(collection)
+                .stream()
+                .filter(movie -> !movie.hasHungarianTitle())
+                .toList();
+    }
+
+    public List<Metadata> getMoviesWithoutPosters()
+            throws SQLException {
+
+        return getAllMovies()
+                .stream()
+                .filter(movie -> !hasPoster(movie))
+                .toList();
+    }
+
+    public List<Metadata> getMoviesWithoutPosters(
+            MovieCollection collection
+    ) throws SQLException {
+
+        return getCollection(collection)
+                .stream()
+                .filter(movie -> !hasPoster(movie))
+                .toList();
+    }
+
+    public List<Metadata> getMoviesWithGeneratedPosters()
+            throws SQLException {
+
+        return getAllMovies()
+                .stream()
+                .filter(this::hasGeneratedPoster)
+                .toList();
+    }
+
+    public List<Metadata> getMoviesWithGeneratedPosters(
+            MovieCollection collection
+    ) throws SQLException {
+
+        return getCollection(collection)
+                .stream()
+                .filter(this::hasGeneratedPoster)
+                .toList();
+    }
+
+    public List<Metadata> getMoviesWithLocalMetadata()
+            throws SQLException {
+
+        return getAllMovies()
+                .stream()
+                .filter(movie ->
+                        movie.hasLocalHungarianTitle()
+                                || movie.hasLocalPoster()
+                )
+                .toList();
+    }
+
+    public List<Metadata> getMoviesWithLocalPosters()
+            throws SQLException {
+
+        return getAllMovies()
+                .stream()
+                .filter(this::hasLocalPoster)
+                .toList();
+    }
+
+    public List<Metadata> getMoviesWithLocalHungarianTitle()
+            throws SQLException {
+
+        return getAllMovies()
+                .stream()
+                .filter(Metadata::hasLocalHungarianTitle)
+                .toList();
+    }
+
+    // --------------------------------------------------
+    // Metadata updates
+    // --------------------------------------------------
+
+    public void setWatched(
+            String path,
+            boolean watched
+    ) throws SQLException {
+
+        repository.setWatched(path, watched);
+    }
+
+    public void updateExternalMetadata(
+            String path,
+            String imdbId,
+            String posterUrl,
+            String description
+    ) throws SQLException {
+
+        repository.updateExternalMetadata(
+                path,
+                imdbId,
+                posterUrl,
+                description
+        );
+    }
+
+    // --------------------------------------------------
+    // Database maintenance
+    // --------------------------------------------------
+
+    public List<Metadata> getOrphanedMovies()
+            throws SQLException {
+
+        return repository.findOrphanedMovies();
+    }
+
+    public synchronized int deleteOrphanedMovies()
+            throws SQLException {
+
+        return repository.deleteOrphanedMovies();
+    }
+
+    // --------------------------------------------------
+    // Diagnostics
+    // --------------------------------------------------
+
+    private void printEffectiveMetadataSummary(
+            List<Metadata> movies
+    ) {
+
+        var withoutHungarianTitle =
+                new ArrayList<Metadata>();
+
+        var withoutPrimaryPoster =
+                new ArrayList<Metadata>();
+
+        var withoutPoster =
+                new ArrayList<Metadata>();
+
+        int tmdbPosters = 0;
+        int localPosters = 0;
+        int screenshots = 0;
+        int localTitles = 0;
+
+        for (var movie : movies) {
+
+            if (!movie.hasHungarianTitle()) {
+
+                withoutHungarianTitle.add(movie);
+            }
+
+            if (movie.hasLocalHungarianTitle()) {
+
+                localTitles++;
+            }
+
+            if (!hasTmdbPoster(movie)
+                    && !hasLocalPoster(movie)) {
+
+                withoutPrimaryPoster.add(movie);
+            }
+
+            switch (getPosterSource(movie)) {
+
+                case TMDB -> tmdbPosters++;
+                case LOCAL -> localPosters++;
+                case SCREENSHOT -> screenshots++;
+                case NONE -> withoutPoster.add(movie);
+            }
+        }
+
+        System.out.printf("""
+                
+                ========================================
+                EFFECTIVE METADATA SUMMARY
+                ========================================
+                Total movies: %d
+                Local Hungarian titles: %d
+                Without Hungarian title: %d
+                TMDB posters displayed: %d
+                Local posters displayed: %d
+                Generated posters displayed: %d
+                Without any poster: %d
+                ========================================
+                %n""",
+                movies.size(),
+                localTitles,
+                withoutHungarianTitle.size(),
+                tmdbPosters,
+                localPosters,
+                screenshots,
+                withoutPoster.size()
+        );
+
+        printMovieList(
+                "MOVIES WITHOUT HUNGARIAN TITLE",
+                withoutHungarianTitle
+        );
+
+        printMovieList(
+                "MOVIES WITHOUT TMDB OR LOCAL POSTER",
+                withoutPrimaryPoster
+        );
+
+        printMovieList(
+                "MOVIES WITHOUT ANY POSTER",
+                withoutPoster
+        );
+    }
 
     private void printMovieList(
             String heading,
@@ -1043,88 +2429,5 @@ public class MetaService {
                             : ""
             );
         }
-    }
-
-    // --------------------------------------------------
-    // Collection access
-    // --------------------------------------------------
-
-    public List<Metadata> getCollection()
-            throws SQLException {
-
-        return repository.findAll();
-    }
-
-    public Optional<Metadata> getMovie(
-            String path
-    ) throws SQLException {
-
-        return repository.findByPath(path);
-    }
-
-    public List<Metadata> search(
-            String title
-    ) throws SQLException {
-
-        return repository.findByTitle(title);
-    }
-
-    public List<Metadata> getUnwatched()
-            throws SQLException {
-
-        return repository.findUnwatched();
-    }
-
-    public List<Metadata> getMoviesWithoutTmdbMetadata()
-            throws SQLException {
-
-        return repository.findWithoutTmdbMetadata();
-    }
-
-    public List<Metadata> getMoviesWithoutPosters()
-            throws SQLException {
-
-        return repository.findAll()
-                .stream()
-                .filter(movie -> !hasPoster(movie))
-                .toList();
-    }
-
-    public List<Metadata> getMoviesWithGeneratedPosters()
-            throws SQLException {
-
-        return repository.findAll()
-                .stream()
-                .filter(this::hasGeneratedPoster)
-                .toList();
-    }
-
-    public void setWatched(
-            String path,
-            boolean watched
-    ) throws SQLException {
-
-        repository.setWatched(path, watched);
-    }
-
-    public void updateExternalMetadata(
-            String path,
-            String imdbId,
-            String posterUrl,
-            String description
-    ) throws SQLException {
-
-        repository.updateExternalMetadata(
-                path,
-                imdbId,
-                posterUrl,
-                description
-        );
-    }
-
-    public long getCollectionSize()
-            throws SQLException {
-
-        return repository.count();
     }
 }

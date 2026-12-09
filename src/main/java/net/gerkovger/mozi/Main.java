@@ -1,27 +1,26 @@
 
 package net.gerkovger.mozi;
 
+import net.gerkovger.mozi.service.CollectionService;
 import net.gerkovger.mozi.service.MetaService;
 import net.gerkovger.mozi.ui.MovieFrame;
 
-import javax.swing.*;
+import javax.swing.SwingUtilities;
 
 public class Main {
 
     public static void main(String[] args)
             throws Exception {
 
-        var metaService = new MetaService();
+        var collectionService =
+                new CollectionService();
+
+        var metaService =
+                new MetaService(collectionService);
 
         SwingUtilities.invokeLater(() -> {
 
             var frame = new MovieFrame(metaService);
-
-            frame.setUndecorated(true);
-
-            frame.setBounds(
-                    frame.getGraphicsConfiguration().getBounds()
-            );
 
             frame.setVisible(true);
         });
