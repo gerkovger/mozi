@@ -1,6 +1,8 @@
 
 package net.gerkovger.mozi.service;
 
+import net.gerkovger.mozi.data.Metadata;
+
 import javax.imageio.ImageIO;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;

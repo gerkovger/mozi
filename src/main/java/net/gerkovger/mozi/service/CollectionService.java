@@ -1,12 +1,12 @@
 
 package net.gerkovger.mozi.service;
 
+import net.gerkovger.mozi.data.MovieCollection;
 import net.gerkovger.mozi.util.Configuration;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;

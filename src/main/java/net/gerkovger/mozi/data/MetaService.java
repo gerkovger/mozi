@@ -1,6 +1,10 @@
 
-package net.gerkovger.mozi.service;
+package net.gerkovger.mozi.data;
 
+import net.gerkovger.mozi.service.CollectionService;
+import net.gerkovger.mozi.service.LocalMetadataService;
+import net.gerkovger.mozi.service.ScreenshotService;
+import net.gerkovger.mozi.service.TmdbService;
 import net.gerkovger.mozi.util.Configuration;
 
 import javax.imageio.ImageIO;

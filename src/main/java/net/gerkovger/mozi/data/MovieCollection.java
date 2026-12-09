@@ -1,4 +1,4 @@
-package net.gerkovger.mozi.service;
+package net.gerkovger.mozi.data;
 
 import java.nio.file.Path;
 import java.time.Duration;

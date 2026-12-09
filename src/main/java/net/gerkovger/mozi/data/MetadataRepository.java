@@ -1,6 +1,7 @@
 
-package net.gerkovger.mozi.service;
+package net.gerkovger.mozi.data;
 
+import net.gerkovger.mozi.service.TmdbService;
 import net.gerkovger.mozi.util.Configuration;
 
 import java.sql.*;

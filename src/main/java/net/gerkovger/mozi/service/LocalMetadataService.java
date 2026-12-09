@@ -1,6 +1,7 @@
 
 package net.gerkovger.mozi.service;
 
+import net.gerkovger.mozi.data.Metadata;
 import net.gerkovger.mozi.util.Configuration;
 
 import javax.imageio.ImageIO;

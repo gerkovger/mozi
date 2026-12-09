@@ -1,5 +1,5 @@
 
-package net.gerkovger.mozi.service;
+package net.gerkovger.mozi.data;
 
 import net.gerkovger.mozi.util.Configuration;
 
