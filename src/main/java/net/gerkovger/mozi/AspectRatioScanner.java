@@ -1,4 +1,4 @@
-package net.gerkovger.mozi.service;
+package net.gerkovger.mozi;
 
 import net.gerkovger.mozi.service.CollectionService;
 
