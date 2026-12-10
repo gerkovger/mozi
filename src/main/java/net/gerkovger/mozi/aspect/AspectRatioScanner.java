@@ -1,16 +1,11 @@
-package net.gerkovger.mozi;
+package net.gerkovger.mozi.aspect;
 
 import net.gerkovger.mozi.service.CollectionService;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Comparator;
-import java.util.HashSet;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
-import java.util.TreeMap;
+import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
@@ -92,6 +87,28 @@ public class AspectRatioScanner {
         }
 
         printStatistics(statistics);
+    }
+
+    private static String getClosestStandardAspectRatio(
+            String aspectRatio
+    ) {
+
+        var parts = parseRatio(aspectRatio);
+
+        if (parts == null) {
+            return "";
+        }
+
+        double ratio = (double) parts[0] / parts[1];
+
+        return STANDARD_ASPECT_RATIOS.stream()
+                .min(Comparator.comparingDouble(
+                        standard -> Math.abs(
+                                standard.ratio() - ratio
+                        )
+                ))
+                .map(StandardAspectRatio::name)
+                .orElse("");
     }
 
     private static boolean isMovieFile(Path file) {
@@ -316,9 +333,9 @@ public class AspectRatioScanner {
 
         System.out.println("""
 
-                ========================================
-                ASPECT RATIO STATISTICS
-                ========================================""");
+            ============================================================
+            ASPECT RATIO STATISTICS
+            ============================================================""");
 
         statistics.entrySet()
                 .stream()
@@ -329,15 +346,28 @@ public class AspectRatioScanner {
                                 )
                                 .thenComparing(Map.Entry.comparingByKey())
                 )
-                .forEach(entry -> System.out.printf(
-                        "%-12s - %5d movies (%5.1f%%)%n",
-                        entry.getKey(),
-                        entry.getValue(),
-                        100.0 * entry.getValue() / total
-                ));
+                .forEach(entry -> {
+
+                    var aspectRatio = entry.getKey();
+
+                    var standard =
+                            getClosestStandardAspectRatio(aspectRatio);
+
+                    var approximation = standard.isEmpty()
+                            ? ""
+                            : "(~" + standard + ")";
+
+                    System.out.printf(
+                            "%-14s %-12s - %5d movies (%5.1f%%)%n",
+                            aspectRatio,
+                            approximation,
+                            entry.getValue(),
+                            100.0 * entry.getValue() / total
+                    );
+                });
 
         System.out.println(
-                "----------------------------------------"
+                "------------------------------------------------------------"
         );
 
         System.out.printf(
@@ -346,7 +376,36 @@ public class AspectRatioScanner {
         );
 
         System.out.println(
-                "========================================"
+                "============================================================"
         );
     }
+
+    private record StandardAspectRatio(
+            String name,
+            double ratio
+    ) {
+    }
+
+    private static final List<StandardAspectRatio>
+            STANDARD_ASPECT_RATIOS = List.of(
+
+            new StandardAspectRatio("1:1", 1.0),
+            new StandardAspectRatio("5:4", 5.0 / 4),
+            new StandardAspectRatio("4:3", 4.0 / 3),
+            new StandardAspectRatio("1.37:1", 1.37),
+            new StandardAspectRatio("3:2", 3.0 / 2),
+            new StandardAspectRatio("16:10", 16.0 / 10),
+            new StandardAspectRatio("1.66:1", 1.66),
+            new StandardAspectRatio("16:9", 16.0 / 9),
+            new StandardAspectRatio("1.85:1", 1.85),
+            new StandardAspectRatio("2:1", 2.0),
+            new StandardAspectRatio("19:9", 19.0 / 9),
+            new StandardAspectRatio("2.20:1", 2.20),
+            new StandardAspectRatio("2.35:1", 2.35),
+            new StandardAspectRatio("2.39:1", 2.39),
+            new StandardAspectRatio("2.40:1", 2.40),
+            new StandardAspectRatio("2.55:1", 2.55),
+            new StandardAspectRatio("2.76:1", 2.76)
+    );
+
 }
