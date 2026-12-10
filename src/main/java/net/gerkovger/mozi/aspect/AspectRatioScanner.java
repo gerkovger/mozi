@@ -398,7 +398,7 @@ public class AspectRatioScanner {
 //            new StandardAspectRatio("1.66:1", 1.66),
             new StandardAspectRatio("16:9", 16.0 / 9),
 //            new StandardAspectRatio("1.85:1", 1.85),
-            new StandardAspectRatio("2:1", 2.0),0
+            new StandardAspectRatio("2:1", 2.0)
 //            new StandardAspectRatio("19:9", 19.0 / 9),
 //            new StandardAspectRatio("2.20:1", 2.20),
 //            new StandardAspectRatio("2.35:1", 2.35),
