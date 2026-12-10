@@ -1,8 +1,8 @@
-
 package net.gerkovger.mozi.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import net.gerkovger.mozi.util.Configuration;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -40,11 +40,11 @@ public class TmdbService {
     private static final String IMAGE_URL =
             "https://image.tmdb.org/t/p/w500";
 
-    private static final Path POSTER_CACHE = Path.of(
-            System.getProperty("user.home"),
-            ".mozi",
-            "posters"
-    );
+    private static final Path POSTER_CACHE =
+            Configuration.getPath(
+                    "mozi.tmdb.poster.cache",
+                    "posters"
+            );
 
     public static final Duration CACHE_LIFETIME =
             Duration.ofDays(30);

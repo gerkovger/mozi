@@ -1,10 +1,8 @@
+package net.gerkovger.mozi.service;
 
-package net.gerkovger.mozi.data;
-
-import net.gerkovger.mozi.service.CollectionService;
-import net.gerkovger.mozi.service.LocalMetadataService;
-import net.gerkovger.mozi.service.ScreenshotService;
-import net.gerkovger.mozi.service.TmdbService;
+import net.gerkovger.mozi.data.Metadata;
+import net.gerkovger.mozi.data.MetadataRepository;
+import net.gerkovger.mozi.data.MovieCollection;
 import net.gerkovger.mozi.util.Configuration;
 
 import javax.imageio.ImageIO;
@@ -70,7 +68,7 @@ public class MetaService {
     private static final Path LOCAL_POSTER_CACHE =
             Configuration.getPath(
                     "mozi.local.poster.cache",
-                    "~/.mozi/local-posters"
+                    "local-posters"
             );
 
     private static final List<String> LOCAL_POSTER_FILENAMES =

@@ -1,7 +1,7 @@
 
 package net.gerkovger.mozi.ui;
 
-import net.gerkovger.mozi.data.MetaService;
+import net.gerkovger.mozi.service.MetaService;
 import net.gerkovger.mozi.data.MovieCollection;
 import net.gerkovger.mozi.util.Configuration;
 
