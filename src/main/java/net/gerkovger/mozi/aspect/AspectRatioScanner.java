@@ -392,20 +392,20 @@ public class AspectRatioScanner {
             new StandardAspectRatio("1:1", 1.0),
             new StandardAspectRatio("5:4", 5.0 / 4),
             new StandardAspectRatio("4:3", 4.0 / 3),
-            new StandardAspectRatio("1.37:1", 1.37),
+//            new StandardAspectRatio("1.37:1", 1.37),
             new StandardAspectRatio("3:2", 3.0 / 2),
             new StandardAspectRatio("16:10", 16.0 / 10),
-            new StandardAspectRatio("1.66:1", 1.66),
+//            new StandardAspectRatio("1.66:1", 1.66),
             new StandardAspectRatio("16:9", 16.0 / 9),
-            new StandardAspectRatio("1.85:1", 1.85),
-            new StandardAspectRatio("2:1", 2.0),
-            new StandardAspectRatio("19:9", 19.0 / 9),
-            new StandardAspectRatio("2.20:1", 2.20),
-            new StandardAspectRatio("2.35:1", 2.35),
-            new StandardAspectRatio("2.39:1", 2.39),
-            new StandardAspectRatio("2.40:1", 2.40),
-            new StandardAspectRatio("2.55:1", 2.55),
-            new StandardAspectRatio("2.76:1", 2.76)
+//            new StandardAspectRatio("1.85:1", 1.85),
+            new StandardAspectRatio("2:1", 2.0),0
+//            new StandardAspectRatio("19:9", 19.0 / 9),
+//            new StandardAspectRatio("2.20:1", 2.20),
+//            new StandardAspectRatio("2.35:1", 2.35),
+//            new StandardAspectRatio("2.39:1", 2.39),
+//            new StandardAspectRatio("2.40:1", 2.40),
+//            new StandardAspectRatio("2.55:1", 2.55),
+//            new StandardAspectRatio("2.76:1", 2.76)
     );
 
 }
